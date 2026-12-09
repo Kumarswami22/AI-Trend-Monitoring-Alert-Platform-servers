@@ -6,7 +6,8 @@ name: AI Trend Monitor newsletter
 # the repository variable APP_MODE=production (plus a persistent DATABASE_URL).
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Off-peak minutes: GitHub delays or drops many runs scheduled at :00 and :30.
+    - cron: "17,47 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
