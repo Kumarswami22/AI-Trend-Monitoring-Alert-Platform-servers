@@ -26,7 +26,7 @@ DEFAULT_NEWS_FEEDS: tuple[Feed, ...] = (
         "https://www.technologyreview.com/topic/artificial-intelligence/feed",
     ),
     Feed("The Verge", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"),
-    Feed("VentureBeat", "https://venturebeat.com/category/ai/feed/"),
+    # VentureBeat is not listed: its feed answers HTTP 429 to automated clients.
 )
 
 ANTHROPIC_NEWS_URL = "https://www.anthropic.com/news"

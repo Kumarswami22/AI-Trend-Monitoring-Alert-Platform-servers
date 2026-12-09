@@ -51,7 +51,6 @@ SOURCE_PRIOR: dict[str, float] = {
     "Google Research": 0.5,
     "MIT Technology Review": 0.5,
     "The Verge": 0.45,
-    "VentureBeat": 0.4,
     "TechCrunch": 0.5,
     "Product Hunt": 0.35,
 }
