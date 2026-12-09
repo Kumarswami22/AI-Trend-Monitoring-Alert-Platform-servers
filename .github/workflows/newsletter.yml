@@ -1,7 +1,7 @@
 name: AI Trend Monitor newsletter
 
-# TESTING PHASE: runs every 30 minutes and mails the summarised newsletter to
-# TEST_RECIPIENTS (falls back to the RECEIVER_EMAIL secret).
+# TESTING PHASE: runs every 30 minutes (self-chaining, see schedule-next) and mails
+# the summarised newsletter to TEST_RECIPIENTS (falls back to the RECEIVER_EMAIL secret).
 # For production, switch the cron to "0 9 * * 0" (Sundays 09:00 UTC) and set
 # the repository variable APP_MODE=production (plus a persistent DATABASE_URL).
 on:
@@ -107,3 +107,41 @@ jobs:
       - name: Ollama log (on failure)
         if: failure()
         run: tail -n 100 /tmp/ollama.log || true
+
+  # GitHub's cron is best-effort and can stay silent for hours, so in testing mode
+  # every run starts the next one itself, 30 minutes after it started. A run that
+  # finds another newsletter run already queued does not chain, so there is only
+  # ever one chain (the cron above remains as a backup).
+  # Stop it: set the repository variable AUTO_CHAIN=false, cancel the waiting run,
+  # or disable the workflow.
+  schedule-next:
+    needs: newsletter
+    if: >-
+      ${{ !cancelled() && vars.AUTO_CHAIN != 'false' && !inputs.dry_run &&
+      (inputs.mode || vars.APP_MODE || 'testing') == 'testing' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      INTERVAL_SECONDS: ${{ vars.CHAIN_INTERVAL_SECONDS || '1800' }}
+    steps:
+      - name: Wait until 30 minutes after this run started
+        run: |
+          started=$(gh run view "$GITHUB_RUN_ID" --json createdAt --jq .createdAt)
+          wait=$(( $(date -d "$started" +%s) + INTERVAL_SECONDS - $(date +%s) - 60 ))
+          echo "This run started at $started; sleeping ${wait}s"
+          if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
+
+      - name: Start the next run (unless one is already queued)
+        run: |
+          others=$(gh run list --workflow newsletter.yml --limit 20 --json databaseId,status \
+            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\")] | length")
+          if [ "$others" -gt 0 ]; then
+            echo "Another newsletter run is already queued or running ($others); not chaining."
+            exit 0
+          fi
+          gh workflow run newsletter.yml --ref "$GITHUB_REF_NAME" -f mode=testing -f dry_run=false
+          echo "Next run requested."

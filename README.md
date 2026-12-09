@@ -96,6 +96,11 @@ Repository variables: `APP_MODE` (`testing` or `production`) and `OLLAMA_MODEL`
 `APP_MODE=production`, add subscribers with `add-user`, and use a persistent
 `DATABASE_URL`, because the Actions cache can be evicted.
 
+**Windows, in the background:** `powershell -ExecutionPolicy Bypass -File
+scripts\windows\install_task.ps1` registers an "AI Trend Monitor" scheduled task. It starts
+the scheduler at logon (no console window), sends one issue straight away, and logs to
+`data\scheduler.log`. Remove it with `-Uninstall`. The PC must be on and awake.
+
 **Local fallback:** `python -m app.scheduler` (or `docker compose up -d`) runs on
 `TEST_SCHEDULE_CRON` or `SCHEDULE_CRON` with no overlapping runs and with missed runs
 coalesced.

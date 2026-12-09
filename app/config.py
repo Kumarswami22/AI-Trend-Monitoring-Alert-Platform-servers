@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ llm
     llm_provider: LLMProvider = LLMProvider.OLLAMA
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.1:8b"
+    ollama_model: str = "qwen2.5:3b"
     llm_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
     llm_timeout_seconds: float = 600.0
     llm_num_ctx: int = Field(default=8192, ge=2048, description="Ollama context window.")
