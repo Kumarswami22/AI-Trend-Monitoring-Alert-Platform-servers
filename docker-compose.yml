@@ -1,0 +1,63 @@
+# Local stack: Ollama + the newsletter scheduler (SQLite on a volume).
+#
+#   cp .env.example .env            # fill in SENDER_EMAIL / SENDER_APP_PASSWORD / RECEIVER_EMAIL
+#   docker compose up -d --build    # testing mode: every 30 min; production: weekly
+#   docker compose run --rm app python -m app.main --dry-run
+#   docker compose run --rm app ai-trend-monitor add-user --email you@example.com --name You
+#
+# Postgres instead of SQLite:  docker compose --profile postgres up -d
+#   and set DATABASE_URL=postgresql+psycopg://trend:trend@postgres:5432/trend in .env
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5:3b}"]
+    restart: "no"
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+    volumes:
+      - data:/data
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: trend
+      POSTGRES_PASSWORD: trend
+      POSTGRES_DB: trend
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trend"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  ollama:
+  data:
+  pg:

@@ -1,0 +1,108 @@
+name: AI Trend Monitor newsletter
+
+# TESTING PHASE: runs every 30 minutes and mails the summarised newsletter to
+# TEST_RECIPIENTS (falls back to the RECEIVER_EMAIL secret).
+# For production, switch the cron to "0 9 * * 0" (Sundays 09:00 UTC) and set
+# the repository variable APP_MODE=production (plus a persistent DATABASE_URL).
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Render the preview only (no email)"
+        type: boolean
+        default: false
+      mode:
+        description: "Run mode"
+        type: choice
+        options: [testing, production]
+        default: testing
+
+concurrency:
+  group: newsletter
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  newsletter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      APP_MODE: ${{ inputs.mode || vars.APP_MODE || 'testing' }}
+      OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL || 'qwen2.5:3b' }}
+      OLLAMA_BASE_URL: http://127.0.0.1:11434
+      DATABASE_URL: ${{ secrets.DATABASE_URL || 'sqlite:///data/ai_trend_monitor.db' }}
+      SMTP_USERNAME: ${{ secrets.SENDER_EMAIL }}
+      SMTP_PASSWORD: ${{ secrets.SENDER_APP_PASSWORD }}
+      EMAIL_FROM: ${{ secrets.SENDER_EMAIL }}
+      TEST_RECIPIENTS: ${{ secrets.TEST_RECIPIENTS || secrets.RECEIVER_EMAIL }}
+      UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET || 'testing-only-secret' }}
+      PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL || format('{0}/{1}', github.server_url, github.repository) }}
+      GITHUB_TOKEN: ${{ github.token }}  # raises the GitHub search API limit
+      LOG_JSON: "true"
+      USE_EMBEDDINGS: "false"  # lexical de-duplication; avoids installing torch in CI
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install app
+        run: pip install .
+
+      # Keeps run history + leaderboard snapshots between runs (SQLite only).
+      - name: Restore database
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: newsletter-db-${{ github.run_id }}
+          restore-keys: newsletter-db-
+
+      - name: Restore Ollama models
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-models-${{ env.OLLAMA_MODEL }}
+
+      - name: Install and start Ollama
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          sudo systemctl stop ollama 2>/dev/null || true
+          mkdir -p ~/.ollama/models
+          nohup env OLLAMA_MODELS="$HOME/.ollama/models" ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:11434/api/version && break
+            sleep 1
+          done
+          ollama pull "$OLLAMA_MODEL"
+
+      - name: Generate and send newsletter
+        run: python -m app.main ${{ inputs.dry_run && '--dry-run' || '' }}
+
+      - name: Save database
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: newsletter-db-${{ github.run_id }}
+
+      - name: Upload preview
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: newsletter-preview-${{ github.run_id }}
+          path: |
+            out/preview.html
+            out/preview.txt
+            out/digest.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Ollama log (on failure)
+        if: failure()
+        run: tail -n 100 /tmp/ollama.log || true

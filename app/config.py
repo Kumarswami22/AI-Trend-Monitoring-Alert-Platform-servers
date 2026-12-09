@@ -1,0 +1,179 @@
+"""Application configuration loaded from environment variables and ``.env``.
+
+All settings live in a single :class:`Settings` object. Use :func:`get_settings`
+to obtain the process-wide cached instance; tests can call
+``get_settings.cache_clear()`` after patching the environment.
+"""
+
+from __future__ import annotations
+
+from email.utils import getaddresses
+from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class LLMProvider(StrEnum):
+    """Supported LLM back-ends (all open-source model servers)."""
+
+    OLLAMA = "ollama"
+
+
+class AppMode(StrEnum):
+    """Run mode.
+
+    ``testing``: send on every run (e.g. every 30 min from CI) to
+    ``TEST_RECIPIENTS`` only, always covering the last ``DEFAULT_WINDOW_DAYS``,
+    with a ``[TEST]`` subject prefix. Test runs never move the production window.
+
+    ``production``: one newsletter per ISO week to every active subscriber,
+    covering everything since the last successful send.
+    """
+
+    TESTING = "testing"
+    PRODUCTION = "production"
+
+
+class EmailProvider(StrEnum):
+    """Supported email delivery back-ends."""
+
+    SMTP = "smtp"
+    RESEND = "resend"
+    SENDGRID = "sendgrid"
+
+
+class Settings(BaseSettings):
+    """Typed application settings.
+
+    Every field can be overridden with an environment variable of the same name
+    (case-insensitive). A handful of fields also accept legacy aliases so that
+    an existing ``.env`` keeps working.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    # ------------------------------------------------------------------ app
+    app_mode: AppMode = AppMode.TESTING
+    test_recipients: str = Field(
+        default="",
+        validation_alias=AliasChoices("TEST_RECIPIENTS", "RECEIVER_EMAIL"),
+        description='Comma-separated "Name <email>" or bare emails; testing mode sends only here.',
+    )
+    app_name: str = "AI Weekly"
+    environment: str = "development"
+    log_level: str = "INFO"
+    log_json: bool = False
+    output_dir: Path = PROJECT_ROOT / "out"
+
+    # ------------------------------------------------------------- database
+    database_url: str = f"sqlite:///{(PROJECT_ROOT / 'data' / 'ai_trend_monitor.db').as_posix()}"
+    db_echo: bool = False
+
+    # ----------------------------------------------------------- run window
+    default_window_days: int = Field(default=7, ge=1)
+    max_window_days: int = Field(
+        default=14,
+        ge=1,
+        description="Upper bound on the collection window when the last sent run is very old.",
+    )
+
+    # ------------------------------------------------------------------ llm
+    llm_provider: LLMProvider = LLMProvider.OLLAMA
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.1:8b"
+    llm_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
+    llm_timeout_seconds: float = 600.0
+    llm_num_ctx: int = Field(default=8192, ge=2048, description="Ollama context window.")
+    llm_max_retries: int = Field(default=2, ge=0, description="Re-asks on invalid JSON output.")
+    qc_max_retries: int = Field(default=2, ge=0, description="Summarizer retries on QC failure.")
+
+    # ----------------------------------------------------------- collectors
+    github_token: SecretStr | None = None
+    reddit_client_id: str | None = None
+    reddit_client_secret: SecretStr | None = None
+    http_timeout_seconds: float = 20.0
+    http_user_agent: str = "ai-trend-monitor/0.1"
+    items_per_section: int = Field(default=3, ge=1, le=20)
+    use_embeddings: bool = True
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+
+    # ---------------------------------------------------------------- email
+    email_provider: EmailProvider = EmailProvider.SMTP
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 465
+    smtp_use_tls: bool = Field(default=True, description="Implicit TLS (port 465).")
+    smtp_starttls: bool = Field(default=False, description="STARTTLS upgrade (port 587).")
+    smtp_username: str | None = Field(
+        default=None, validation_alias=AliasChoices("SMTP_USERNAME", "SENDER_EMAIL")
+    )
+    smtp_password: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("SMTP_PASSWORD", "SENDER_APP_PASSWORD")
+    )
+    email_from: str | None = Field(
+        default=None, validation_alias=AliasChoices("EMAIL_FROM", "SENDER_EMAIL")
+    )
+    email_from_name: str = "AI Weekly"
+    resend_api_key: SecretStr | None = None
+    sendgrid_api_key: SecretStr | None = None
+    send_concurrency: int = Field(default=5, ge=1)
+    send_batch_size: int = Field(default=50, ge=1)
+
+    # ---------------------------------------------------------- unsubscribe
+    public_base_url: str = "http://localhost:8000"
+    unsubscribe_secret: SecretStr = SecretStr("change-me-in-production")
+
+    # ------------------------------------------------------------ scheduler
+    schedule_cron: str = Field(
+        default="0 9 * * sun",
+        description="Cron (UTC) for the local APScheduler fallback in production mode.",
+    )
+    test_schedule_cron: str = Field(
+        default="*/30 * * * *",
+        description="Cron (UTC) for the local APScheduler fallback in testing mode.",
+    )
+
+    @property
+    def active_cron(self) -> str:
+        """The schedule for the current mode (testing runs every 30 minutes by default)."""
+        return self.test_schedule_cron if self.app_mode is AppMode.TESTING else self.schedule_cron
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalise_postgres_url(cls, value: str) -> str:
+        """Route plain ``postgres://`` URLs (Heroku/Render style) to psycopg 3."""
+        for prefix in ("postgres://", "postgresql://"):
+            if value.startswith(prefix):
+                return "postgresql+psycopg://" + value[len(prefix) :]
+        return value
+
+    @property
+    def test_recipient_list(self) -> list[tuple[str, str]]:
+        """``TEST_RECIPIENTS`` parsed into ``(name, email)`` pairs (name may be derived)."""
+        pairs: list[tuple[str, str]] = []
+        for name, address in getaddresses([self.test_recipients]):
+            address = address.strip().lower()
+            if "@" not in address:
+                continue
+            pairs.append((name.strip() or address.split("@")[0].title(), address))
+        return pairs
+
+    @property
+    def is_sqlite(self) -> bool:
+        """Whether the configured database is SQLite."""
+        return self.database_url.startswith("sqlite")
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the cached process-wide settings instance."""
+    return Settings()

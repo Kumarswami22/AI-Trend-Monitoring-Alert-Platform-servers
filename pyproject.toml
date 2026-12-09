@@ -1,0 +1,93 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-trend-monitor"
+version = "0.1.0"
+description = "Multi-agent system that builds and emails a weekly AI-trends newsletter."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    # Config / validation
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "email-validator>=2.1",
+    # Database
+    "sqlalchemy>=2.0.30",
+    "alembic>=1.13",
+    # CLI / logging
+    "typer>=0.12",
+    "structlog>=24.1",
+    # HTTP + resilience
+    "httpx>=0.27",
+    "tenacity>=8.3",
+    "aiolimiter>=1.1",
+    "feedparser>=6.0.11",
+    "beautifulsoup4>=4.12",
+    # Agents
+    "langgraph>=0.2.50",
+    "langchain-core>=0.3",
+    # Email
+    "jinja2>=3.1",
+    "aiosmtplib>=3.0",
+    # Scheduling
+    "apscheduler>=3.10,<4",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.1"]
+embeddings = ["sentence-transformers>=3.0"]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "respx>=0.21",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pre-commit>=3.7",
+    "types-beautifulsoup4",
+]
+
+[project.scripts]
+ai-trend-monitor = "app.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["alembic/*", "alembic/versions/*.py", "agents/prompts/*.md", "email/templates/*.j2"]
+
+# --------------------------------------------------------------------------- #
+# Tooling
+# --------------------------------------------------------------------------- #
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["venv", ".venv", "out", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "ASYNC", "PT"]
+ignore = ["B008"]  # typer uses function calls in argument defaults
+# Headlines really contain typographic dashes/apostrophes; regexes must match them.
+allowed-confusables = ["–", "—", "’"]
+
+[tool.ruff.lint.per-file-ignores]
+"app/alembic/versions/*.py" = ["N999"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = ["^venv/", "^\\.venv/", "^app/alembic/versions/"]
+
+[[tool.mypy.overrides]]
+module = ["feedparser.*", "apscheduler.*", "sentence_transformers.*", "aiosmtplib.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
+filterwarnings = ["error::sqlalchemy.exc.SAWarning"]

@@ -1,0 +1,51 @@
+{% if is_test %}[TEST RUN: sent automatically every 30 minutes while the pipeline is being tuned]
+
+{% endif %}
+{{ app_name }} | {{ digest.window_start | short_date }} - {{ digest.window_end | short_date }}
+
+Hi {{ name }},
+
+{% if digest.intro %}{{ digest.intro }}
+
+{% endif %}
+{% if picks %}
+TOP 3 THINGS TO KNOW THIS WEEK
+{% for pick, item in picks %}
+{{ loop.index }}. {{ pick.headline }}
+   {% if pick.blurb %}{{ pick.blurb }}
+   {% endif %}{{ item.url }}
+{% endfor %}
+
+{% endif %}
+{% for section in sections %}
+== {{ section.title | upper }} ==
+{% if not section["items"] %}
+Nothing notable from our sources in this window.
+{% endif %}
+{% for item in section["items"] %}
+
+* {{ item.title }}
+  {{ item.url }}
+{% if section.category == Category.GITHUB %}
+  +{{ item.metrics.get("stars_gained", 0) | compact }} stars this week | {{ item.metrics.get("stars", 0) | compact }} total{% if item.extra.get("language") %} | {{ item.extra["language"] }}{% endif %}
+
+{% elif section.category == Category.PAPERS and item.authors %}
+  {{ item.authors | authors }}
+{% elif section.category == Category.STARTUPS and item.extra.get("funding") %}
+  Funding: {{ item.extra["funding"] }}{% if item.extra.get("funding_round") %} ({{ item.extra["funding_round"] }}){% endif %}
+
+{% endif %}
+{% if item.summary %}
+  {{ item.summary }}
+{% endif %}
+{% if item.why_it_matters %}
+  {{ "Takeaway" if section.category == Category.PAPERS else "Why it matters" }}: {{ item.why_it_matters }}
+{% endif %}
+{% endfor %}
+
+{% endfor %}
+--
+Covering {{ digest.window_start.strftime("%b %d, %Y %H:%M") }} - {{ digest.window_end.strftime("%b %d, %Y %H:%M") }} UTC. Sent {{ sent_at.strftime("%b %d, %Y %H:%M") }} UTC.
+{% if digest.llm_ok %}Summaries written by the open-source model {{ digest.model }} from the linked sources only.{% else %}Some summaries are source excerpts (the language model was unavailable).{% endif %}
+
+Unsubscribe: {{ unsubscribe_link }}

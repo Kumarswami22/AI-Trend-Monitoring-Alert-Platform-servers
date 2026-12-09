@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{ subject }}</title>
+<style>
+  body { margin:0; padding:0; background:#f3f4f6; }
+  a { color:#2563eb; }
+  .wrap { width:100%; background:#f3f4f6; }
+  .card { background:#ffffff; }
+  .muted { color:#6b7280; }
+  .text { color:#111827; }
+  .pill { background:#eef2ff; color:#3730a3; }
+  .pick { background:#f9fafb; border-left:3px solid #6366f1; }
+  .divider { border-top:1px solid #e5e7eb; }
+  @media (max-width: 620px) {
+    .container { width:100% !important; }
+    .pad { padding-left:18px !important; padding-right:18px !important; }
+    h1 { font-size:22px !important; }
+  }
+  @media (prefers-color-scheme: dark) {
+    body, .wrap { background:#0b0d12 !important; }
+    .card { background:#151821 !important; }
+    .text { color:#e5e7eb !important; }
+    .muted { color:#9ca3af !important; }
+    a { color:#8ab4ff !important; }
+    .pill { background:#262b3d !important; color:#c7d2fe !important; }
+    .pick { background:#1b1f2b !important; border-left-color:#818cf8 !important; }
+    .divider { border-top-color:#2a2f3d !important; }
+  }
+  [data-ogsc] .card { background:#151821 !important; }
+  [data-ogsc] .text { color:#e5e7eb !important; }
+</style>
+</head>
+<body>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{{ digest.intro[:140] }}</div>
+<table role="presentation" class="wrap" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr><td align="center" style="padding:24px 8px;">
+<table role="presentation" class="container card" width="640" cellpadding="0" cellspacing="0" border="0"
+       style="width:640px;max-width:640px;border-radius:12px;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+
+  {% if is_test %}
+  <tr><td style="background:#f59e0b;color:#111827;font-size:12px;font-weight:600;text-align:center;padding:6px;">
+    TEST RUN &middot; sent automatically every 30 minutes while the pipeline is being tuned
+  </td></tr>
+  {% endif %}
+
+  <tr><td class="pad" style="padding:28px 32px 8px;background:#111827;">
+    <h1 style="margin:0;font-size:26px;line-height:1.2;color:#ffffff;">🤖 {{ app_name }}</h1>
+    <p style="margin:6px 0 0;font-size:13px;color:#c7d2fe;">
+      {{ digest.window_start | short_date }} &ndash; {{ digest.window_end | short_date }}
+    </p>
+    <div style="height:20px;"></div>
+  </td></tr>
+
+  <tr><td class="pad text" style="padding:24px 32px 4px;font-size:16px;line-height:1.6;">
+    <p style="margin:0 0 12px;">Hi {{ name }},</p>
+    {% if digest.intro %}<p style="margin:0;">{{ digest.intro }}</p>{% endif %}
+  </td></tr>
+
+  {% if picks %}
+  <tr><td class="pad" style="padding:20px 32px 4px;">
+    <h2 class="text" style="margin:0 0 12px;font-size:19px;">🔥 Top 3 things to know this week</h2>
+    {% for pick, item in picks %}
+    <div class="pick" style="padding:12px 14px;margin:0 0 10px;border-radius:6px;">
+      <a href="{{ item.url }}" style="font-size:15px;font-weight:600;text-decoration:none;">{{ loop.index }}. {{ pick.headline }}</a>
+      {% if pick.blurb %}<p class="text" style="margin:4px 0 0;font-size:14px;line-height:1.5;">{{ pick.blurb }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </td></tr>
+  {% endif %}
+
+  {% for section in sections %}
+  <tr><td class="pad" style="padding:22px 32px 0;">
+    <div class="divider" style="height:1px;line-height:1px;font-size:0;">&nbsp;</div>
+    <h2 class="text" style="margin:18px 0 6px;font-size:19px;">{{ section.emoji }} {{ section.title }}</h2>
+    {% if not section["items"] %}
+    <p class="muted" style="margin:0;font-size:14px;">Nothing notable from our sources in this window.</p>
+    {% endif %}
+    {% for item in section["items"] %}
+    <div style="margin:14px 0 18px;">
+      <a href="{{ item.url }}" style="font-size:16px;font-weight:600;line-height:1.4;text-decoration:none;">{{ item.title }}</a>
+      <div class="muted" style="font-size:12px;margin:3px 0 6px;">
+        {% if section.category == Category.GITHUB %}
+          {% if item.metrics.get("stars_gained") %}<span class="pill" style="padding:1px 7px;border-radius:10px;">+{{ item.metrics["stars_gained"] | compact }} ★ this week</span> &middot; {% endif %}
+          {{ item.metrics.get("stars", 0) | compact }} stars{% if item.extra.get("language") %} &middot; {{ item.extra["language"] }}{% endif %}
+        {% elif section.category == Category.PAPERS %}
+          {% if item.authors %}{{ item.authors | authors }}{% endif %}{% if item.metrics.get("upvotes") %} &middot; ▲ {{ item.metrics["upvotes"] | compact }} upvotes{% endif %}
+        {% elif section.category == Category.BENCHMARKS %}
+          {{ item.source }}{% if item.metrics.get("rank_change") %} &middot; <span class="pill" style="padding:1px 7px;border-radius:10px;">{{ "▲" if item.metrics["rank_change"] > 0 else "▼" }} {{ item.metrics["rank_change"] | abs | int }} places</span>{% endif %}
+        {% elif section.category == Category.STARTUPS %}
+          {% if item.extra.get("company") %}{{ item.extra["company"] }} &middot; {% endif %}{% if item.extra.get("funding") %}<span class="pill" style="padding:1px 7px;border-radius:10px;">💰 {{ item.extra["funding"] }}{% if item.extra.get("funding_round") %} {{ item.extra["funding_round"] }}{% endif %}</span> &middot; {% endif %}{{ item.source }}
+        {% else %}
+          {{ item.source }}{% if item.published_at %} &middot; {{ item.published_at | short_date }}{% endif %}{% if item.metrics.get("points") %} &middot; {{ item.metrics["points"] | compact }} points{% endif %}
+        {% endif %}
+      </div>
+      {% if item.summary %}<p class="text" style="margin:0;font-size:14px;line-height:1.6;">{{ item.summary }}</p>{% endif %}
+      {% if item.why_it_matters %}
+      <p class="text" style="margin:6px 0 0;font-size:14px;line-height:1.6;"><strong>{{ "Takeaway" if section.category == Category.PAPERS else "Why it matters" }}:</strong> {{ item.why_it_matters }}</p>
+      {% endif %}
+      {% if item.extra.get("discussion_url") and item.extra["discussion_url"] != item.url %}
+      <p style="margin:4px 0 0;font-size:12px;"><a href="{{ item.extra['discussion_url'] }}">Discussion</a></p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </td></tr>
+  {% endfor %}
+
+  <tr><td class="pad muted" style="padding:24px 32px 28px;font-size:12px;line-height:1.6;">
+    <div class="divider" style="height:1px;line-height:1px;font-size:0;margin-bottom:14px;">&nbsp;</div>
+    Covering {{ digest.window_start.strftime("%b %d, %Y %H:%M") }} &ndash; {{ digest.window_end.strftime("%b %d, %Y %H:%M") }} UTC
+    &middot; Sent {{ sent_at.strftime("%b %d, %Y %H:%M") }} UTC<br>
+    {% if digest.llm_ok %}Summaries written by the open-source model {{ digest.model }} from the linked sources only.
+    {% else %}The language model was unavailable for part of this issue, so some summaries are excerpts from the sources.{% endif %}<br>
+    You're receiving this because you subscribed to {{ app_name }}.
+    <a href="{{ unsubscribe_link }}">Unsubscribe</a>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>
