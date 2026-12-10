@@ -1,4 +1,6 @@
 name: AI Trend Monitor newsletter
+run-name: >-
+  Newsletter (${{ inputs.source || github.event_name }}, ${{ inputs.mode || 'auto' }}${{ inputs.dry_run && ', dry run' || '' }})
 
 # Mode = repository variable APP_MODE (default: testing); a manual run can override it.
 #
@@ -181,8 +183,9 @@ jobs:
 
       - name: Start the next run (unless another one is already active)
         run: |
-          others=$(gh run list --workflow newsletter.yml --limit 20 --json databaseId,status \
-            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\")] | length")
+          # Dry runs never chain, so they don't count as carrying the chain.
+          others=$(gh run list --workflow newsletter.yml --limit 20 --json databaseId,status,displayTitle \
+            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\" and (.displayTitle | contains(\"dry run\") | not))] | length")
           if [ "$others" -gt 0 ]; then
             echo "Another newsletter run is active ($others); it carries the chain. Not chaining."
             exit 0
