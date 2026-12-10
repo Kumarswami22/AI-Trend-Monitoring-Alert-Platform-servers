@@ -150,6 +150,35 @@ def lexical_similarity(a: str, b: str) -> float:
     return len(ta & tb) / len(ta | tb) if ta and tb else 0.0
 
 
+#: Repackaging suffixes: a GGUF / quantised / uncensored copy is the same model to readers.
+_VARIANT_SUFFIX = re.compile(
+    r"[-_.](?:gguf|ggml|awq|gptq|exl2|mlx|onnx|fp8|fp16|bf16|int4|int8|[248]bit|bnb"
+    r"|q[2-8](?:_k)?(?:_[msl])?|uncensored|abliterated|imatrix|i1)$",
+    re.IGNORECASE,
+)
+
+
+def base_model_key(entry: str) -> str:
+    """``"unsloth/Qwen4-35B-A3B-GGUF"`` -> ``"qwen4-35b-a3b"`` (org and repackaging dropped)."""
+    name = entry.rsplit("/", 1)[-1].lower()
+    while (stripped := _VARIANT_SUFFIX.sub("", name)) != name:
+        name = stripped
+    return name
+
+
+def same_base_model(a: str, b: str) -> bool:
+    """Whether two leaderboard entries are variants of one model.
+
+    One key must equal the other or extend it at a separator, so
+    ``qwen4-35b-a3b-gsq-rco`` matches ``qwen4-35b-a3b`` but ``qwen4-350b`` does
+    not match ``qwen4-35b``.
+    """
+    short, long_ = sorted((base_model_key(a), base_model_key(b)), key=len)
+    if not short:
+        return False
+    return long_ == short or (long_.startswith(short) and long_[len(short)] in "-_.")
+
+
 def remove_near_duplicates(
     ranked: Sequence[Ranked],
     *,
@@ -173,8 +202,23 @@ def remove_near_duplicates(
     kept: list[int] = []
     for i in range(len(ranked)):
         duplicate = False
-        if "movement" in ranked[i].item.extra:  # leaderboard entries are distinct by design
-            kept.append(i)
+        if "movement" in ranked[i].item.extra:
+            # Leaderboard rows have templated titles, so compare the models themselves:
+            # keep only the best-ranked of several repackagings of one model.
+            entry = str(ranked[i].item.extra.get("entry", ""))
+            twin = next(
+                (
+                    j
+                    for j in kept
+                    if "movement" in ranked[j].item.extra
+                    and same_base_model(entry, str(ranked[j].item.extra.get("entry", "")))
+                ),
+                None,
+            )
+            if twin is None:
+                kept.append(i)
+            else:
+                log.debug("model_variant_dropped", dropped=entry, kept=titles[twin])
             continue
         for j in kept:
             if "movement" in ranked[j].item.extra:

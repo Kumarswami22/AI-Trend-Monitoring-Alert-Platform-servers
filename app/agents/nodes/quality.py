@@ -38,6 +38,13 @@ GENERIC_OPENERS = (
     "it is important",
     "teams can now use this",
 )
+#: Model output that admits it has nothing to say instead of saying something.
+_NON_ANSWER = re.compile(
+    r"\bno (?:relevant |specific |further |additional )?(?:information|details|data)\b"
+    r"|\bnot (?:provided|mentioned|specified|stated)\b|\bcannot (?:be )?determined?\b"
+    r"|\bn/a\b",
+    re.IGNORECASE,
+)
 #: why_it_matters lines this similar to another item's are treated as copies.
 DUPLICATE_WHY_SIMILARITY = 0.7
 #: Movement language that is only true when a previous ranking exists.
@@ -118,6 +125,15 @@ def check_digest(
             feedback.setdefault(item.id, []).append(
                 "the why_it_matters is generic; name a concrete consequence specific to this item"
             )
+        for field_name, text in (
+            ("summary", item.summary),
+            ("why_it_matters", item.why_it_matters),
+        ):
+            if match := _NON_ANSWER.search(text):
+                feedback.setdefault(item.id, []).append(
+                    f"the {field_name} is a non-answer ('{match.group(0)}'); say what the item "
+                    "is from its title and text, and the most direct consequence of that"
+                )
         if item.extra.get("movement") in ("baseline", "new"):
             claims = {
                 m.group(0)

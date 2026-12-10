@@ -18,6 +18,7 @@ from app.agents.ranking import (
     lexical_similarity,
     rank_sections,
     remove_near_duplicates,
+    same_base_model,
     score_items,
     select_top,
 )
@@ -130,11 +131,45 @@ class TestRanking:
                 Category.BENCHMARKS,
                 f"org/model-{n} is #{n} on Hugging Face Trending Models",
                 f"https://huggingface.co/org/model-{n}",
-                extra={"movement": "baseline"},
+                extra={"movement": "baseline", "entry": f"org/model-{n}"},
             )
             for n in range(1, 6)
         ]
         assert len(remove_near_duplicates(score_items(items, TEST_WINDOW))) == 5
+
+    def test_repackaged_copies_of_one_model_collapse_to_the_best_ranked(self) -> None:
+        entries = [
+            "Qwen/Qwen4-35B-A3B",
+            "unsloth/Qwen4-35B-A3B-GGUF",
+            "Amazon-FMR/Ergo",
+            "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+        ]
+        items = [
+            citem(
+                Category.BENCHMARKS,
+                f"{entry} is #{rank} on Hugging Face Trending Models",
+                f"https://huggingface.co/{entry}",
+                metrics={"rank": float(rank), "rank_score": float(10 - rank)},
+                extra={"movement": "baseline", "entry": entry},
+            )
+            for rank, entry in enumerate(entries, start=1)
+        ]
+        kept = remove_near_duplicates(score_items(items, TEST_WINDOW))
+        assert [r.item.extra["entry"] for r in kept] == ["Qwen/Qwen4-35B-A3B", "Amazon-FMR/Ergo"]
+
+    @pytest.mark.parametrize(
+        ("a", "b", "same"),
+        [
+            ("Qwen/Qwen4-35B-A3B", "unsloth/Qwen4-35B-A3B-GGUF", True),
+            ("Qwen/Qwen4-35B-A3B", "lab/Qwen4-35B-A3B-GSQ-RCO-GGUF", True),
+            ("meta/Llama-3.1-8B-Instruct", "bartowski/Llama-3.1-8B-Instruct-Q4_K_M", True),
+            ("Qwen/Qwen4-35B", "other/Qwen4-350B", False),
+            ("Qwen/Qwen4-35B-A3B", "Amazon-FMR/Ergo", False),
+            ("", "Amazon-FMR/Ergo", False),
+        ],
+    )
+    def test_same_base_model(self, a: str, b: str, same: bool) -> None:
+        assert same_base_model(a, b) is same
 
     def test_embedding_similarity_used_when_available(self) -> None:
         items = [citem(Category.NEWS, f"Title {n}", f"https://x.com/{n}") for n in range(3)]
@@ -563,3 +598,23 @@ class TestWhyItMattersCopies:
         digest = self._digest(["<who> can now <capability this item adds>."])
         _, _, feedback = check_digest(digest, "", ())
         assert any("placeholder" in p for p in feedback["s0"])
+
+
+class TestNonAnswers:
+    @pytest.mark.parametrize(
+        "why",
+        [
+            "No relevant information provided for practitioners.",
+            "The impact is not mentioned in the text.",
+            "N/A",
+        ],
+    )
+    def test_non_answer_is_flagged(self, why: str) -> None:
+        digest = TestWhyItMattersCopies._digest([why])
+        _, _, feedback = check_digest(digest, "", ())
+        assert any("non-answer" in p for p in feedback["s0"])
+
+    def test_concrete_line_passes(self) -> None:
+        digest = TestWhyItMattersCopies._digest(["Support teams can route calls to agents."])
+        _, _, feedback = check_digest(digest, "", ())
+        assert "s0" not in feedback
