@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +17,19 @@ from app.agents.nodes.quality import route_after_qc
 from app.agents.state import Deps, Route
 from app.collectors.base import Category, Collector
 from app.collectors.http import HttpClient
-from app.config import AppMode, Settings
+from app.config import AppMode, IssuePeriod, Settings
 from app.db.models import DeliveryStatus, EmailDelivery, NewsletterRun, RunStatus
 from app.db.repositories import DeliveryRepository, RunRepository, UserRepository
 from app.email.sender import SendError
-from tests.fakes import FakeLLM, FakeSender, distinct_why, item_labels, static_collectors
+from tests.fakes import (
+    FakeLLM,
+    FakeSender,
+    StaticCollector,
+    distinct_why,
+    item_labels,
+    make_items,
+    static_collectors,
+)
 
 NOW = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
 TESTER = "tester@example.com"
@@ -130,8 +138,8 @@ class TestGeneration:
         categories = [digest.item(p.item_id).category for p in digest.top_picks]
         assert len(categories) == 3
         assert len(set(categories)) == 3
-        assert result["rendered"].subject.startswith("[TEST] AI Weekly: ")
-        assert "| Week of Dec 13, 2026" in result["rendered"].subject
+        assert result["rendered"].subject.startswith("[TEST] AI Daily: ")
+        assert result["rendered"].subject.endswith("| Dec 13, 2026")
 
     async def test_qc_retry_resummarizes_only_flagged_items(
         self, tmp_path: Path, factory: sessionmaker[Session], http: HttpClient
@@ -216,7 +224,7 @@ class TestGeneration:
         assert result["status"] == "dry_run"
         digest = result["digest"]
         assert digest.llm_ok is False
-        assert digest.intro.startswith("Here is what happened in AI this week")
+        assert digest.intro.startswith("This issue covers")
         assert len(digest.top_picks) == 3
         assert "language model was unavailable" in result["rendered"].html
 
@@ -259,7 +267,7 @@ class TestDelivery:
         assert result["status"] == "sent"
         assert sender.recipients == [TESTER]
         message = sender.sent[0]
-        assert message.subject.startswith("[TEST] AI Weekly:")
+        assert message.subject.startswith("[TEST] AI Daily:")
         assert "Hi Test," in message.html
         assert "https://news.example.com/unsubscribe?email=tester%40example.com" in message.html
         assert message.headers["List-Unsubscribe"].startswith("<https://news.example.com/")
@@ -286,7 +294,9 @@ class TestDelivery:
             users = UserRepository(s)
             for email in ("a@example.com", "b@example.com", "c@example.com"):
                 users.add(email, email[0].upper())
-        settings = make_settings(tmp_path, mode=AppMode.PRODUCTION, test_recipients="")
+        settings = make_settings(
+            tmp_path, mode=AppMode.PRODUCTION, test_recipients="", issue_period=IssuePeriod.WEEKLY
+        )
 
         # Run 1: b@ fails transiently (e.g. SMTP 421) -> run marked failed.
         first = FakeSender(fail={"b@example.com": SendError("421 try later")})
@@ -331,6 +341,7 @@ class TestDelivery:
             test_recipients="",
             subscribers="Ravi Kumar <ravi@example.com>, priya@example.com",
             email_from="news@example.com",
+            issue_period=IssuePeriod.WEEKLY,
         )
         sender = FakeSender()
         result = await run_graph(settings, factory, http, sender=sender)
@@ -350,13 +361,50 @@ class TestDelivery:
             assert ravi is not None
             assert ravi.name == "Ravi Kumar"
 
+    async def test_production_daily_issue_keyed_by_date_and_sent_once(
+        self, tmp_path: Path, factory: sessionmaker[Session], http: HttpClient
+    ) -> None:
+        # Fresh items (last few hours): a daily window covers only the last 24 hours.
+        collectors: dict[Category, Collector] = {
+            cat: StaticCollector(
+                cat,
+                [
+                    item.model_copy(update={"published_at": NOW - timedelta(hours=2 + n)})
+                    for n, item in enumerate(make_items(cat, 3))
+                ],
+            )
+            for cat in Category
+        }
+        settings = make_settings(
+            tmp_path, mode=AppMode.PRODUCTION, test_recipients="", subscribers="r@example.com"
+        )
+        assert settings.issue_period is IssuePeriod.DAILY  # the default
+
+        first = FakeSender()
+        r1 = await run_graph(settings, factory, http, sender=first, collectors=collectors)
+        assert r1["status"] == "sent"
+        assert r1["run_key"] == "2026-12-13"
+        assert first.sent[0].subject.startswith("AI Daily: ")
+        assert first.sent[0].subject.endswith("| Dec 13, 2026")
+        assert "Top 3 things to know today" in first.sent[0].html
+        window = r1["window"]
+        assert window.end - window.start == timedelta(days=1)
+
+        # Same day again: already sent -> skipped.
+        second = FakeSender()
+        r2 = await run_graph(settings, factory, http, sender=second, collectors=collectors)
+        assert r2["status"] == "skipped"
+        assert second.sent == []
+
     async def test_permanent_failure_does_not_block_run(
         self, tmp_path: Path, factory: sessionmaker[Session], http: HttpClient
     ) -> None:
         with factory.begin() as s:
             UserRepository(s).add("good@example.com", "Good")
             UserRepository(s).add("bounce@example.com", "Bounce")
-        settings = make_settings(tmp_path, mode=AppMode.PRODUCTION, test_recipients="")
+        settings = make_settings(
+            tmp_path, mode=AppMode.PRODUCTION, test_recipients="", issue_period=IssuePeriod.WEEKLY
+        )
         sender = FakeSender(
             fail={"bounce@example.com": SendError("550 no such user", permanent=True)}
         )

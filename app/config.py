@@ -39,6 +39,13 @@ class AppMode(StrEnum):
     PRODUCTION = "production"
 
 
+class IssuePeriod(StrEnum):
+    """How often production sends an issue."""
+
+    DAILY = "daily"  # one issue per UTC day, covering the time since the last issue
+    WEEKLY = "weekly"  # one issue per ISO week (sent on Sunday)
+
+
 class UnsubscribeMethod(StrEnum):
     """How readers unsubscribe."""
 
@@ -83,7 +90,9 @@ class Settings(BaseSettings):
             "source of truth: synced into the users table on every production run."
         ),
     )
-    app_name: str = "AI Weekly"
+    issue_period: IssuePeriod = IssuePeriod.DAILY
+    #: Newsletter name; defaults to "AI Daily" / "AI Weekly" from ISSUE_PERIOD.
+    app_name: str | None = None
     environment: str = "development"
     log_level: str = "INFO"
     log_json: bool = False
@@ -136,7 +145,7 @@ class Settings(BaseSettings):
     email_from: str | None = Field(
         default=None, validation_alias=AliasChoices("EMAIL_FROM", "SENDER_EMAIL")
     )
-    email_from_name: str = "AI Weekly"
+    email_from_name: str | None = None  # defaults to the newsletter name
     resend_api_key: SecretStr | None = None
     sendgrid_api_key: SecretStr | None = None
     send_concurrency: int = Field(default=5, ge=1)
@@ -170,6 +179,33 @@ class Settings(BaseSettings):
             if value.startswith(prefix):
                 return "postgresql+psycopg://" + value[len(prefix) :]
         return value
+
+    @property
+    def is_daily(self) -> bool:
+        """Whether production issues are daily (else weekly)."""
+        return self.issue_period is IssuePeriod.DAILY
+
+    @property
+    def newsletter_name(self) -> str:
+        """Display name: ``APP_NAME``, else "AI Daily" / "AI Weekly"."""
+        return self.app_name or ("AI Daily" if self.is_daily else "AI Weekly")
+
+    @property
+    def sender_name(self) -> str:
+        """From-header display name."""
+        return self.email_from_name or self.newsletter_name
+
+    @property
+    def period_phrase(self) -> str:
+        """``today`` / ``this week`` for headings."""
+        return "today" if self.is_daily else "this week"
+
+    @property
+    def production_window_days(self) -> tuple[int, int]:
+        """``(first-run look-back, cap)`` in days for production windows."""
+        if self.is_daily:
+            return 1, 3
+        return self.default_window_days, self.max_window_days
 
     @property
     def test_recipient_list(self) -> list[tuple[str, str]]:

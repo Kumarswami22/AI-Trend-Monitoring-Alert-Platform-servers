@@ -61,9 +61,17 @@ _env.filters.update(compact=compact_number, short_date=short_date, authors=autho
 
 
 def build_subject(digest: Digest, settings: Settings) -> str:
-    """``AI Weekly: <top headline> | Week of <date>`` (``[TEST]``-prefixed in testing mode)."""
-    headline = digest.subject_headline.strip() or "This week in AI"
-    subject = f"{settings.app_name}: {headline} | Week of {short_date(digest.window_end)}"
+    """``AI Daily: <headline> | Dec 10, 2026`` or ``AI Weekly: <headline> | Week of <date>``.
+
+    ``[TEST]``-prefixed in testing mode.
+    """
+    if settings.is_daily:
+        headline = digest.subject_headline.strip() or "Today in AI"
+        when = short_date(digest.window_end)
+    else:
+        headline = digest.subject_headline.strip() or "This week in AI"
+        when = f"Week of {short_date(digest.window_end)}"
+    subject = f"{settings.newsletter_name}: {headline} | {when}"
     if digest.mode == AppMode.TESTING:
         subject = f"[TEST] {subject}"
     if len(subject) > SUBJECT_MAX:
@@ -83,7 +91,8 @@ def render_email(
     picks = [(p, digest.item(p.item_id)) for p in digest.top_picks]
     subject = build_subject(digest, settings)
     context = {
-        "app_name": settings.app_name,
+        "app_name": settings.newsletter_name,
+        "period_phrase": settings.period_phrase,
         "digest": digest,
         "subject": subject,
         "name": recipient_name.split()[0] if recipient_name.strip() else "there",

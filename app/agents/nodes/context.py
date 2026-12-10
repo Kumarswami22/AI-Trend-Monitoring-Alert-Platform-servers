@@ -49,12 +49,10 @@ def make_load_context(deps: Deps) -> Any:
                 )
                 run_key = f"test-{now:%Y%m%d%H%M}"
             else:
-                window = runs.next_window(
-                    now,
-                    default_days=settings.default_window_days,
-                    max_days=settings.max_window_days,
-                )
-                run_key = window.week_id
+                default_days, max_days = settings.production_window_days
+                window = runs.next_window(now, default_days=default_days, max_days=max_days)
+                # Daily issues are keyed by UTC date, weekly ones by ISO week.
+                run_key = f"{now:%Y-%m-%d}" if settings.is_daily else window.week_id
 
             update: dict[str, Any] = {
                 "mode": str(mode),

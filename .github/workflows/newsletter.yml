@@ -5,14 +5,16 @@ run-name: >-
 # Mode = repository variable APP_MODE (default: testing); a manual run can override it.
 #
 # testing    : a [TEST] issue every 30 minutes to TEST_RECIPIENTS / RECEIVER_EMAIL.
-# production : one issue per ISO week to SUBSCRIBERS (or the database's active users),
-#              sent on Sunday from 09:00 UTC (PRODUCTION_SEND_HOUR_UTC).
+# production : to SUBSCRIBERS (or the database's active users), one issue per
+#              ISSUE_PERIOD (default daily): daily from PRODUCTION_SEND_HOUR_UTC
+#              (default 9), or weekly on Sunday from that hour.
 #
 # GitHub's cron is best-effort (it never fired for this repository), so every run
-# starts the next one itself (schedule-next): 30 minutes later in testing, 5.5 hours
-# later in production. The gate job decides whether a run sends; the pipeline's
-# ISO-week check guarantees one production issue per week however many runs happen.
-# The Sunday cron slots below are an extra backup for production.
+# starts the next one itself (schedule-next): every 30 minutes in testing, hourly for
+# daily production, every 5.5 hours for weekly. The gate job decides whether a run
+# sends; after a production send an "issued" cache marker lets later runs that day
+# (or week) stop in seconds. The pipeline's own run-key check is the real guarantee
+# of one issue per period. The Sunday cron slots are an extra backup.
 #
 # Stop the chain: repository variable AUTO_CHAIN=false (or disable the workflow).
 on:
@@ -40,11 +42,14 @@ permissions:
 
 env:
   APP_MODE: ${{ (inputs.mode && inputs.mode != 'auto') && inputs.mode || vars.APP_MODE || 'testing' }}
+  ISSUE_PERIOD: ${{ vars.ISSUE_PERIOD || 'daily' }}
 
 jobs:
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read  # to look up the "issued" cache marker
     outputs:
       due: ${{ steps.decide.outputs.due }}
       chain: ${{ steps.decide.outputs.chain }}
@@ -56,12 +61,26 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
           AUTO_CHAIN: ${{ vars.AUTO_CHAIN || 'true' }}
           SEND_HOUR: ${{ vars.PRODUCTION_SEND_HOUR_UTC || '9' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           due=false; chain=false
           if [ "$APP_MODE" = "production" ]; then
-            # Manual runs send now; otherwise only on Sunday from SEND_HOUR (UTC).
-            if [ "$EVENT" = "workflow_dispatch" ] && [ "$SOURCE" = "manual" ]; then due=true; fi
-            if [ "$(date -u +%u)" = "7" ] && [ "$((10#$(date -u +%H)))" -ge "$SEND_HOUR" ]; then due=true; fi
+            hour=$((10#$(date -u +%H)))
+            if [ "$ISSUE_PERIOD" = "weekly" ]; then
+              key=$(date -u +%G-W%V)
+              in_slot=$([ "$(date -u +%u)" = "7" ] && [ "$hour" -ge "$SEND_HOUR" ] && echo true || echo false)
+            else
+              key=$(date -u +%F)
+              in_slot=$([ "$hour" -ge "$SEND_HOUR" ] && echo true || echo false)
+            fi
+            issued=$(gh cache list --key "newsletter-issued-$key" --json key --jq length 2>/dev/null || echo 0)
+            if [ "$EVENT" = "workflow_dispatch" ] && [ "$SOURCE" = "manual" ]; then
+              due=true                    # manual runs always go (the pipeline still skips a sent issue)
+            elif [ "$in_slot" = "true" ] && [ "$issued" = "0" ]; then
+              due=true
+            fi
+            echo "period=$ISSUE_PERIOD key=$key in_slot=$in_slot issued=$issued"
             chain=true
           elif [ "$EVENT" != "schedule" ]; then
             due=true; chain=true      # testing: cron slots belong to production
@@ -134,6 +153,23 @@ jobs:
       - name: Generate and send newsletter
         run: python -m app.main ${{ inputs.dry_run && '--dry-run' || '' }}
 
+      - name: Read outcome
+        id: outcome
+        if: always()
+        run: |
+          if [ -f out/result.json ]; then
+            python -c "import json; r = json.load(open('out/result.json')); print(f\"status={r['status']}\"); print(f\"run_key={r['run_key']}\")" >> "$GITHUB_OUTPUT"
+            cat out/result.json
+          fi
+
+      # Lets the gate of later runs this period stop early (an optimisation only).
+      - name: Mark this period's issue as sent
+        if: ${{ env.APP_MODE == 'production' && (steps.outcome.outputs.status == 'sent' || steps.outcome.outputs.status == 'skipped') }}
+        uses: actions/cache/save@v4
+        with:
+          path: out/result.json
+          key: newsletter-issued-${{ steps.outcome.outputs.run_key }}
+
       - name: Save database
         if: always()
         uses: actions/cache/save@v4
@@ -170,11 +206,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       CHAIN_INTERVAL_SECONDS: ${{ vars.CHAIN_INTERVAL_SECONDS }}
     steps:
-      - name: Wait for the next slot (30 min testing, 5.5 h production)
+      - name: Wait for the next slot (30 min testing, 1 h daily, 5.5 h weekly)
         run: |
           interval="$CHAIN_INTERVAL_SECONDS"
           if [ -z "$interval" ]; then
-            if [ "$APP_MODE" = "production" ]; then interval=19800; else interval=1800; fi
+            if [ "$APP_MODE" != "production" ]; then interval=1800
+            elif [ "$ISSUE_PERIOD" = "weekly" ]; then interval=19800
+            else interval=3600; fi
           fi
           started=$(gh run view "$GITHUB_RUN_ID" --json createdAt --jq .createdAt)
           wait=$(( $(date -d "$started" +%s) + interval - $(date +%s) - 60 ))

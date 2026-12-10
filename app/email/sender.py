@@ -253,13 +253,13 @@ def build_sender(settings: Settings) -> EmailSender:
         if not settings.resend_api_key:
             raise SendError("RESEND_API_KEY is not set", permanent=True)
         return ResendSender(
-            settings.resend_api_key.get_secret_value(), from_email, settings.email_from_name
+            settings.resend_api_key.get_secret_value(), from_email, settings.sender_name
         )
     if settings.email_provider is EmailProvider.SENDGRID:
         if not settings.sendgrid_api_key:
             raise SendError("SENDGRID_API_KEY is not set", permanent=True)
         return SendGridSender(
-            settings.sendgrid_api_key.get_secret_value(), from_email, settings.email_from_name
+            settings.sendgrid_api_key.get_secret_value(), from_email, settings.sender_name
         )
     if not settings.smtp_username or not settings.smtp_password:
         raise SendError("SMTP_USERNAME / SMTP_PASSWORD are not configured", permanent=True)
@@ -271,5 +271,5 @@ def build_sender(settings: Settings) -> EmailSender:
         use_tls=settings.smtp_use_tls,
         start_tls=settings.smtp_starttls,
         from_email=from_email,
-        from_name=settings.email_from_name,
+        from_name=settings.sender_name,
     )

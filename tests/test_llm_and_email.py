@@ -371,11 +371,17 @@ def sample_digest(mode: str = "testing") -> Digest:
 
 class TestRendering:
     def test_subject_format(self) -> None:
-        settings = Settings()
-        assert build_subject(sample_digest("production"), settings) == (
+        daily = Settings()  # ISSUE_PERIOD defaults to daily
+        assert build_subject(sample_digest("production"), daily) == (
+            "AI Daily: Agent toolkits take off | Dec 13, 2026"
+        )
+        assert build_subject(sample_digest("testing"), daily).startswith("[TEST] AI Daily:")
+        weekly = Settings(issue_period="weekly")
+        assert build_subject(sample_digest("production"), weekly) == (
             "AI Weekly: Agent toolkits take off | Week of Dec 13, 2026"
         )
-        assert build_subject(sample_digest("testing"), settings).startswith("[TEST] AI Weekly:")
+        named = Settings(app_name="Trend Radar")
+        assert build_subject(sample_digest("production"), named).startswith("Trend Radar: ")
 
     def test_html_and_text(self) -> None:
         sent = datetime(2026, 12, 13, 9, 5, tzinfo=UTC)
@@ -390,7 +396,7 @@ class TestRendering:
         assert "Hi Ravi," in html and "Hi Ravi," in text  # noqa: PT018
         assert 'name="color-scheme" content="light dark"' in html
         assert "prefers-color-scheme: dark" in html
-        assert "🔥 Top 3 things to know this week" in html
+        assert "🔥 Top 3 things to know today" in html
         assert "⭐ Trending Repos" in html and "📄 Research Papers" in html  # noqa: PT018
         assert "+2.3K ★ this week" in html and "12.3K stars" in html  # noqa: PT018
         assert "Ada, Alan, Grace et al." in html

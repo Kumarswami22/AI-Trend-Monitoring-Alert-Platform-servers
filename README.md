@@ -43,10 +43,10 @@ flowchart LR
 | | `APP_MODE=testing` (default) | `APP_MODE=production` |
 | --- | --- | --- |
 | Recipients | `TEST_RECIPIENTS` / `RECEIVER_EMAIL` only | `SUBSCRIBERS` secret (or all active users in the DB) |
-| Window | Always the last 7 days | From the last sent issue (first run: 7 days, cap 14) |
-| Run key | `test-YYYYMMDDHHMM` (a new issue every run) | ISO week, e.g. `2026-W50` (one issue per week) |
-| Subject | `[TEST] AI Weekly: …` plus a banner | `AI Weekly: <top headline> \| Week of <date>` |
-| Schedule | Every 30 minutes | Sundays from 09:00 UTC (`PRODUCTION_SEND_HOUR_UTC`) |
+| Window | Always the last 7 days | Since the last issue (daily: first run 24 h, cap 3 days; weekly: 7 days, cap 14) |
+| Run key | `test-YYYYMMDDHHMM` (a new issue every run) | Daily: UTC date, e.g. `2026-12-10`; weekly: ISO week, e.g. `2026-W50`. One issue per key |
+| Subject | `[TEST] …` plus a banner | `AI Daily: <top headline> \| Dec 10, 2026` (weekly: `AI Weekly: … \| Week of <date>`) |
+| Schedule | Every 30 minutes | `ISSUE_PERIOD=daily` (default): every day from 09:00 UTC; `weekly`: Sundays from 09:00 UTC (`PRODUCTION_SEND_HOUR_UTC`) |
 | Unsubscribe | Same as production | Footer link + `List-Unsubscribe` header open an email to the sender (`UNSUBSCRIBE_METHOD=mailto`) |
 
 Test runs never move the production window.
@@ -82,7 +82,9 @@ ai-trend-monitor seed                             # two demo users
 the model (cached), runs the pipeline and uploads the preview as an artifact. GitHub's cron
 is best-effort and never fired for this repository, so every run starts the next one itself:
 a small `gate` job decides whether this run sends, and `schedule-next` waits and then
-dispatches the next run (30 minutes later in testing, 5.5 hours later in production). The
+dispatches the next run (30 minutes later in testing, 1 hour later for daily production, 5.5
+hours for weekly). After a production send a small "issued" cache marker lets the remaining
+runs of that day or week stop within seconds. The
 Sunday cron slots are an extra backup. Manual runs (*Run workflow*) always send; choose
 `dry_run` to render the preview only.
 
@@ -98,9 +100,10 @@ Sunday cron slots are an extra backup. Manual runs (*Run workflow*) always send;
 | --- | --- | --- |
 | `APP_MODE` | `testing` | `testing` or `production` |
 | `OLLAMA_MODEL` | `qwen2.5:3b` | Model pulled on the runner (5–8 min per run) |
-| `PRODUCTION_SEND_HOUR_UTC` | `9` | Sunday hour from which the weekly issue goes out |
+| `ISSUE_PERIOD` | `daily` | `daily` or `weekly` production issues |
+| `PRODUCTION_SEND_HOUR_UTC` | `9` | Hour (UTC) from which the day's issue (or Sunday's, if weekly) goes out; 9 UTC = 14:30 IST |
 | `AUTO_CHAIN` | `true` | `false` stops the self-scheduling chain |
-| `CHAIN_INTERVAL_SECONDS` | `1800` / `19800` | Override the wait between runs |
+| `CHAIN_INTERVAL_SECONDS` | `1800` / `3600` / `19800` | Override the wait between runs (testing / daily / weekly) |
 
 **Going to production**
 
@@ -108,9 +111,9 @@ Sunday cron slots are an extra backup. Manual runs (*Run workflow*) always send;
 2. Optional: run the workflow with mode `production` and `dry_run` ticked, then check the
    preview artifact.
 3. Set the repository variable `APP_MODE=production`. The running test chain switches over
-   at its next link (within 30 minutes) and from then on checks in every 5.5 hours. The first
-   issue goes out on the next Sunday after 09:00 UTC, or straight away if you start a
-   manual production run.
+   at its next link (within 30 minutes) and from then on checks in every hour. Each day's
+   issue goes out at the first check-in after 09:00 UTC (set `ISSUE_PERIOD=weekly` for one on
+   Sundays instead). A manual production run sends straight away.
 4. Unsubscribe requests arrive as emails to `SENDER_EMAIL`: remove the address from
    `SUBSCRIBERS`.
 

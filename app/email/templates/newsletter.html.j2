@@ -63,7 +63,7 @@
 
   {% if picks %}
   <tr><td class="pad" style="padding:20px 32px 4px;">
-    <h2 class="text" style="margin:0 0 12px;font-size:19px;">🔥 Top 3 things to know this week</h2>
+    <h2 class="text" style="margin:0 0 12px;font-size:19px;">🔥 Top 3 things to know {{ period_phrase }}</h2>
     {% for pick, item in picks %}
     <div class="pick" style="padding:12px 14px;margin:0 0 10px;border-radius:6px;">
       <a href="{{ item.url }}" style="font-size:15px;font-weight:600;text-decoration:none;">{{ loop.index }}. {{ pick.headline }}</a>

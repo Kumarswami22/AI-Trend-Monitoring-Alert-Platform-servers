@@ -118,7 +118,7 @@ def fallback_intro(digest: Digest) -> str:
         )
         if counts[c]
     ]
-    return "Here is what happened in AI this week: " + ", ".join(parts) + "." if parts else ""
+    return "This issue covers " + ", ".join(parts) + "." if parts else ""
 
 
 def make_editor(deps: Deps) -> Any:

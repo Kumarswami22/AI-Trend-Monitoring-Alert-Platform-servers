@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from dataclasses import dataclass, field
 from typing import Any
@@ -93,7 +94,7 @@ async def run_pipeline(settings: Settings, *, dry_run: bool = False) -> Pipeline
 
 def main(argv: list[str] | None = None) -> int:
     """CLI wrapper around :func:`run_pipeline`."""
-    parser = argparse.ArgumentParser(description="Generate and send the AI Weekly newsletter.")
+    parser = argparse.ArgumentParser(description="Generate and send the AI newsletter.")
     parser.add_argument("--dry-run", action="store_true", help="Render out/preview.html only.")
     parser.add_argument("--mode", choices=[m.value for m in AppMode], help="Override APP_MODE.")
     parser.add_argument("--model", help="Override OLLAMA_MODEL.")
@@ -120,6 +121,14 @@ def main(argv: list[str] | None = None) -> int:
         error=result.error,
         preview=result.preview_path,
         collector_errors=len(result.collector_errors),
+    )
+    # Machine-readable outcome for CI (e.g. marking today's issue as sent).
+    settings.output_dir.mkdir(parents=True, exist_ok=True)
+    (settings.output_dir / "result.json").write_text(
+        json.dumps(
+            {"status": result.status, "run_key": result.run_key, "mode": str(settings.app_mode)}
+        ),
+        encoding="utf-8",
     )
     return 0 if result.ok else 1
 

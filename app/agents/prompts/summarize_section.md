@@ -1,4 +1,4 @@
-Write newsletter entries for the "$section_title" section of this week's issue.
+Write newsletter entries for the "$section_title" section of this issue.
 
 $section_guidance
 

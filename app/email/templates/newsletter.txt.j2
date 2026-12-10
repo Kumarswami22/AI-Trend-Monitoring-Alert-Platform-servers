@@ -9,7 +9,7 @@ Hi {{ name }},
 
 {% endif %}
 {% if picks %}
-TOP 3 THINGS TO KNOW THIS WEEK
+TOP 3 THINGS TO KNOW {{ period_phrase | upper }}
 {% for pick, item in picks %}
 {{ loop.index }}. {{ pick.headline }}
    {% if pick.blurb %}{{ pick.blurb }}
