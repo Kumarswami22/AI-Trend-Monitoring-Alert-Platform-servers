@@ -165,6 +165,45 @@ class UserRepository:
         """Re-subscribe a previously deactivated user."""
         return self.set_active(email, True)
 
+    def sync(self, people: Sequence[tuple[str, str]]) -> dict[str, Any]:
+        """Make the active subscribers exactly ``people`` (``(name, email)`` pairs).
+
+        Listed addresses are added, or re-activated with their name updated;
+        active users who are not listed are deactivated (history is kept).
+        Invalid entries are skipped and reported, never raised: one typo in
+        the list must not stop the newsletter.
+        """
+        wanted: dict[str, str] = {}
+        invalid: list[str] = []
+        for name, email in people:
+            try:
+                wanted[normalize_email(email)] = normalize_name(name)
+            except RepositoryError:
+                invalid.append(email)
+        added = reactivated = deactivated = 0
+        for email, name in wanted.items():
+            user = self.get(email)
+            if user is None:
+                self.session.add(User(email=email, name=name, is_active=True, created_at=utcnow()))
+                added += 1
+                continue
+            if not user.is_active:
+                user.is_active = True
+                reactivated += 1
+            user.name = name
+        for user in self.list(active_only=True):
+            if user.email not in wanted:
+                user.is_active = False
+                deactivated += 1
+        self.session.flush()
+        return {
+            "active": len(wanted),
+            "added": added,
+            "reactivated": reactivated,
+            "deactivated": deactivated,
+            "invalid": invalid,
+        }
+
 
 # --------------------------------------------------------------------------- #
 # Newsletter runs

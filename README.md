@@ -42,11 +42,12 @@ flowchart LR
 
 | | `APP_MODE=testing` (default) | `APP_MODE=production` |
 | --- | --- | --- |
-| Recipients | `TEST_RECIPIENTS` / `RECEIVER_EMAIL` only | All active users |
+| Recipients | `TEST_RECIPIENTS` / `RECEIVER_EMAIL` only | `SUBSCRIBERS` secret (or all active users in the DB) |
 | Window | Always the last 7 days | From the last sent issue (first run: 7 days, cap 14) |
 | Run key | `test-YYYYMMDDHHMM` (a new issue every run) | ISO week, e.g. `2026-W50` (one issue per week) |
 | Subject | `[TEST] AI Weekly: …` plus a banner | `AI Weekly: <top headline> \| Week of <date>` |
-| Schedule | Every 30 minutes | Sundays 09:00 UTC |
+| Schedule | Every 30 minutes | Sundays from 09:00 UTC (`PRODUCTION_SEND_HOUR_UTC`) |
+| Unsubscribe | Same as production | Footer link + `List-Unsubscribe` header open an email to the sender (`UNSUBSCRIBE_METHOD=mailto`) |
 
 Test runs never move the production window.
 
@@ -77,24 +78,46 @@ ai-trend-monitor seed                             # two demo users
 
 ## Scheduling
 
-**GitHub Actions** (`.github/workflows/newsletter.yml`): runs on cron and can also be
-started manually (*Run workflow*, with `dry_run` / `mode` inputs). Each run installs Ollama,
-pulls the model (cached between runs), runs the pipeline, and uploads the preview as an
-artifact.
+**GitHub Actions** (`.github/workflows/newsletter.yml`). Each run installs Ollama, pulls
+the model (cached), runs the pipeline and uploads the preview as an artifact. GitHub's cron
+is best-effort and never fired for this repository, so every run starts the next one itself:
+a small `gate` job decides whether this run sends, and `schedule-next` waits and then
+dispatches the next run (30 minutes later in testing, 5.5 hours later in production). The
+Sunday cron slots are an extra backup. Manual runs (*Run workflow*) always send; choose
+`dry_run` to render the preview only.
 
 | Repository secret | Purpose |
 | --- | --- |
 | `SENDER_EMAIL`, `SENDER_APP_PASSWORD` | SMTP login and From address (Gmail: an App Password) |
 | `RECEIVER_EMAIL` or `TEST_RECIPIENTS` | Who receives test issues |
-| `UNSUBSCRIBE_SECRET` | HMAC key for unsubscribe links (recommended) |
-| `DATABASE_URL` | Persistent Postgres for production (optional; SQLite is cached between runs otherwise) |
+| `SUBSCRIBERS` | Production list, `Name <email>` separated by commas/newlines. Synced into the DB on every production run; removing someone deactivates them |
+| `UNSUBSCRIBE_SECRET` | HMAC key for unsubscribe tokens (recommended) |
+| `DATABASE_URL` | Optional persistent Postgres. Without it, SQLite lives in the Actions cache; losing it only resets run history, because `SUBSCRIBERS` restores the list |
 
-Repository variables: `APP_MODE` (`testing` or `production`) and `OLLAMA_MODEL`
-(default `qwen2.5:3b`, which takes about 5–8 minutes on a hosted runner).
+| Repository variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_MODE` | `testing` | `testing` or `production` |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Model pulled on the runner (5–8 min per run) |
+| `PRODUCTION_SEND_HOUR_UTC` | `9` | Sunday hour from which the weekly issue goes out |
+| `AUTO_CHAIN` | `true` | `false` stops the self-scheduling chain |
+| `CHAIN_INTERVAL_SECONDS` | `1800` / `19800` | Override the wait between runs |
 
-**Going to production:** change the workflow cron to `0 9 * * 0`, set the variable
-`APP_MODE=production`, add subscribers with `add-user`, and use a persistent
-`DATABASE_URL`, because the Actions cache can be evicted.
+**Going to production**
+
+1. Add the `SUBSCRIBERS` secret (and `UNSUBSCRIBE_SECRET`).
+2. Optional: run the workflow with mode `production` and `dry_run` ticked, then check the
+   preview artifact.
+3. Set the repository variable `APP_MODE=production`. The running test chain switches over
+   at its next link (within 30 minutes) and from then on checks in every 5.5 hours. The first
+   issue goes out on the next Sunday after 09:00 UTC, or straight away if you start a
+   manual production run.
+4. Unsubscribe requests arrive as emails to `SENDER_EMAIL`: remove the address from
+   `SUBSCRIBERS`.
+
+Every production run checks the ISO week, so each week's issue is sent once. A crashed run
+resumes on the next run and only mails the people who haven't received it yet. Logs mask
+every email address (`r***@example.com`), because Actions logs of a public repository are
+public.
 
 **Windows, in the background:** `powershell -ExecutionPolicy Bypass -File
 scripts\windows\install_task.ps1` registers an "AI Trend Monitor" scheduled task. It starts

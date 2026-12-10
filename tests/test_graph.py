@@ -320,6 +320,36 @@ class TestDelivery:
             assert {r.status for r in rows} == {DeliveryStatus.SENT}
             assert RunRepository(s).last_sent() is not None
 
+    async def test_production_sends_to_subscribers_secret_with_mailto_unsubscribe(
+        self, tmp_path: Path, factory: sessionmaker[Session], http: HttpClient
+    ) -> None:
+        with factory.begin() as s:
+            UserRepository(s).add("old@example.com", "Old Reader")
+        settings = make_settings(
+            tmp_path,
+            mode=AppMode.PRODUCTION,
+            test_recipients="",
+            subscribers="Ravi Kumar <ravi@example.com>, priya@example.com",
+            email_from="news@example.com",
+        )
+        sender = FakeSender()
+        result = await run_graph(settings, factory, http, sender=sender)
+
+        assert result["status"] == "sent"
+        assert sorted(sender.recipients) == ["priya@example.com", "ravi@example.com"]
+        message = sender.sent[0]
+        assert message.headers["List-Unsubscribe"].startswith("<mailto:news@example.com?")
+        assert "mailto:news@example.com?subject=Unsubscribe" in message.html
+        assert not message.subject.startswith("[TEST]")
+        with factory() as s:
+            users = UserRepository(s)
+            old = users.get("old@example.com")
+            assert old is not None
+            assert not old.is_active
+            ravi = users.get("ravi@example.com")
+            assert ravi is not None
+            assert ravi.name == "Ravi Kumar"
+
     async def test_permanent_failure_does_not_block_run(
         self, tmp_path: Path, factory: sessionmaker[Session], http: HttpClient
     ) -> None:

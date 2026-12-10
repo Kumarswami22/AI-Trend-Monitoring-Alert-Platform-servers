@@ -18,7 +18,7 @@ from app.config import AppMode
 from app.db.repositories import DeliveryRepository, RunRepository, SnapshotRepository
 from app.email.render import render_email
 from app.email.sender import OutgoingEmail, SendError
-from app.email.unsubscribe import unsubscribe_url
+from app.email.unsubscribe import unsubscribe_link
 
 log = structlog.get_logger(__name__)
 
@@ -88,11 +88,10 @@ def make_send_emails(deps: Deps) -> Any:
             pending = [(e, n) for e, n in pending if e in allowed]
 
         sent = permanent = transient = 0
-        secret = settings.unsubscribe_secret.get_secret_value()
         try:
             async with deps.sender_factory() as sender:
                 for email, name in pending:
-                    link = unsubscribe_url(settings.public_base_url, email, secret)
+                    link = unsubscribe_link(settings, email)
                     rendered = render_email(
                         digest,
                         settings,

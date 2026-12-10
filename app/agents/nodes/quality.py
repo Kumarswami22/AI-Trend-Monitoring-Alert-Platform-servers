@@ -24,7 +24,7 @@ from app.agents.nodes.summarize import EDITOR_KEY, apply_extractive, fallback_in
 from app.agents.ranking import lexical_similarity
 from app.agents.state import Deps, GraphState
 from app.email.render import render_email
-from app.email.unsubscribe import unsubscribe_url
+from app.email.unsubscribe import unsubscribe_link, unsubscribe_prefixes
 
 log = structlog.get_logger(__name__)
 
@@ -64,11 +64,7 @@ def make_render_email(deps: Deps) -> Any:
             state["digest"],
             settings,
             recipient_name="there",
-            unsubscribe_link=unsubscribe_url(
-                settings.public_base_url,
-                PREVIEW_EMAIL,
-                settings.unsubscribe_secret.get_secret_value(),
-            ),
+            unsubscribe_link=unsubscribe_link(settings, PREVIEW_EMAIL),
             sent_at=deps.clock(),
         )
         return {"rendered": rendered}
@@ -201,7 +197,7 @@ def make_quality_check(deps: Deps) -> Any:
     """Build the QC node."""
 
     async def quality_check(state: GraphState) -> dict[str, Any]:
-        prefixes = (f"{deps.settings.public_base_url.rstrip('/')}/unsubscribe?",)
+        prefixes = unsubscribe_prefixes(deps.settings)
         fatal, issues, feedback = check_digest(state["digest"], state["rendered"].html, prefixes)
         attempts = state.get("qc_attempts", 0) + 1
         passed = not fatal and not feedback

@@ -1,13 +1,21 @@
 name: AI Trend Monitor newsletter
 
-# TESTING PHASE: runs every 30 minutes (self-chaining, see schedule-next) and mails
-# the summarised newsletter to TEST_RECIPIENTS (falls back to the RECEIVER_EMAIL secret).
-# For production, switch the cron to "0 9 * * 0" (Sundays 09:00 UTC) and set
-# the repository variable APP_MODE=production (plus a persistent DATABASE_URL).
+# Mode = repository variable APP_MODE (default: testing); a manual run can override it.
+#
+# testing    : a [TEST] issue every 30 minutes to TEST_RECIPIENTS / RECEIVER_EMAIL.
+# production : one issue per ISO week to SUBSCRIBERS (or the database's active users),
+#              sent on Sunday from 09:00 UTC (PRODUCTION_SEND_HOUR_UTC).
+#
+# GitHub's cron is best-effort (it never fired for this repository), so every run
+# starts the next one itself (schedule-next): 30 minutes later in testing, 5.5 hours
+# later in production. The gate job decides whether a run sends; the pipeline's
+# ISO-week check guarantees one production issue per week however many runs happen.
+# The Sunday cron slots below are an extra backup for production.
+#
+# Stop the chain: repository variable AUTO_CHAIN=false (or disable the workflow).
 on:
   schedule:
-    # Off-peak minutes: GitHub delays or drops many runs scheduled at :00 and :30.
-    - cron: "17,47 * * * *"
+    - cron: "17 9,12,15,18,21 * * 0"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -15,24 +23,62 @@ on:
         type: boolean
         default: false
       mode:
-        description: "Run mode"
+        description: "Run mode (auto = repository variable APP_MODE)"
         type: choice
-        options: [testing, production]
-        default: testing
-
-concurrency:
-  group: newsletter
-  cancel-in-progress: false
+        options: [auto, testing, production]
+        default: auto
+      source:
+        description: "Who started the run (manual runs always send)"
+        type: choice
+        options: [manual, chain]
+        default: manual
 
 permissions:
   contents: read
 
+env:
+  APP_MODE: ${{ (inputs.mode && inputs.mode != 'auto') && inputs.mode || vars.APP_MODE || 'testing' }}
+
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.decide.outputs.due }}
+      chain: ${{ steps.decide.outputs.chain }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          SOURCE: ${{ inputs.source || 'schedule' }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          AUTO_CHAIN: ${{ vars.AUTO_CHAIN || 'true' }}
+          SEND_HOUR: ${{ vars.PRODUCTION_SEND_HOUR_UTC || '9' }}
+        run: |
+          due=false; chain=false
+          if [ "$APP_MODE" = "production" ]; then
+            # Manual runs send now; otherwise only on Sunday from SEND_HOUR (UTC).
+            if [ "$EVENT" = "workflow_dispatch" ] && [ "$SOURCE" = "manual" ]; then due=true; fi
+            if [ "$(date -u +%u)" = "7" ] && [ "$((10#$(date -u +%H)))" -ge "$SEND_HOUR" ]; then due=true; fi
+            chain=true
+          elif [ "$EVENT" != "schedule" ]; then
+            due=true; chain=true      # testing: cron slots belong to production
+          fi
+          if [ "$DRY_RUN" = "true" ] || [ "$AUTO_CHAIN" = "false" ]; then chain=false; fi
+          echo "mode=$APP_MODE event=$EVENT source=$SOURCE -> due=$due chain=$chain"
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+          echo "chain=$chain" >> "$GITHUB_OUTPUT"
+
   newsletter:
+    needs: gate
+    if: ${{ needs.gate.outputs.due == 'true' }}
+    # Only the sending job is serialised, so a waiting schedule-next never blocks a run.
+    concurrency:
+      group: newsletter-send
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      APP_MODE: ${{ inputs.mode || vars.APP_MODE || 'testing' }}
       OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL || 'qwen2.5:3b' }}
       OLLAMA_BASE_URL: http://127.0.0.1:11434
       DATABASE_URL: ${{ secrets.DATABASE_URL || 'sqlite:///data/ai_trend_monitor.db' }}
@@ -40,6 +86,7 @@ jobs:
       SMTP_PASSWORD: ${{ secrets.SENDER_APP_PASSWORD }}
       EMAIL_FROM: ${{ secrets.SENDER_EMAIL }}
       TEST_RECIPIENTS: ${{ secrets.TEST_RECIPIENTS || secrets.RECEIVER_EMAIL }}
+      SUBSCRIBERS: ${{ secrets.SUBSCRIBERS }}
       UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET || 'testing-only-secret' }}
       PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL || format('{0}/{1}', github.server_url, github.repository) }}
       GITHUB_TOKEN: ${{ github.token }}  # raises the GitHub search API limit
@@ -108,40 +155,39 @@ jobs:
         if: failure()
         run: tail -n 100 /tmp/ollama.log || true
 
-  # GitHub's cron is best-effort and can stay silent for hours, so in testing mode
-  # every run starts the next one itself, 30 minutes after it started. A run that
-  # finds another newsletter run already queued does not chain, so there is only
-  # ever one chain (the cron above remains as a backup).
-  # Stop it: set the repository variable AUTO_CHAIN=false, cancel the waiting run,
-  # or disable the workflow.
   schedule-next:
-    needs: newsletter
-    if: >-
-      ${{ !cancelled() && vars.AUTO_CHAIN != 'false' && !inputs.dry_run &&
-      (inputs.mode || vars.APP_MODE || 'testing') == 'testing' }}
+    needs: [gate, newsletter]
+    # Runs whether or not this run sent (a production run outside Sunday only chains).
+    if: ${{ !cancelled() && needs.gate.outputs.chain == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 350
     permissions:
       actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      INTERVAL_SECONDS: ${{ vars.CHAIN_INTERVAL_SECONDS || '1800' }}
+      CHAIN_INTERVAL_SECONDS: ${{ vars.CHAIN_INTERVAL_SECONDS }}
     steps:
-      - name: Wait until 30 minutes after this run started
+      - name: Wait for the next slot (30 min testing, 5.5 h production)
         run: |
+          interval="$CHAIN_INTERVAL_SECONDS"
+          if [ -z "$interval" ]; then
+            if [ "$APP_MODE" = "production" ]; then interval=19800; else interval=1800; fi
+          fi
           started=$(gh run view "$GITHUB_RUN_ID" --json createdAt --jq .createdAt)
-          wait=$(( $(date -d "$started" +%s) + INTERVAL_SECONDS - $(date +%s) - 60 ))
+          wait=$(( $(date -d "$started" +%s) + interval - $(date +%s) - 60 ))
           echo "This run started at $started; sleeping ${wait}s"
           if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
 
-      - name: Start the next run (unless one is already queued)
+      - name: Start the next run (unless another one is already active)
         run: |
           others=$(gh run list --workflow newsletter.yml --limit 20 --json databaseId,status \
             --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\")] | length")
           if [ "$others" -gt 0 ]; then
-            echo "Another newsletter run is already queued or running ($others); not chaining."
+            echo "Another newsletter run is active ($others); it carries the chain. Not chaining."
             exit 0
           fi
-          gh workflow run newsletter.yml --ref "$GITHUB_REF_NAME" -f mode=testing -f dry_run=false
+          # mode=auto: the next run re-reads APP_MODE, so mode switches take effect.
+          gh workflow run newsletter.yml --ref "$GITHUB_REF_NAME" \
+            -f mode=auto -f dry_run=false -f source=chain
           echo "Next run requested."

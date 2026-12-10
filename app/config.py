@@ -39,6 +39,13 @@ class AppMode(StrEnum):
     PRODUCTION = "production"
 
 
+class UnsubscribeMethod(StrEnum):
+    """How readers unsubscribe."""
+
+    MAILTO = "mailto"  # reply-style email to the sender; needs no web server
+    LINK = "link"  # PUBLIC_BASE_URL/unsubscribe?email=..&token=.. (you host the endpoint)
+
+
 class EmailProvider(StrEnum):
     """Supported email delivery back-ends."""
 
@@ -68,6 +75,13 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("TEST_RECIPIENTS", "RECEIVER_EMAIL"),
         description='Comma-separated "Name <email>" or bare emails; testing mode sends only here.',
+    )
+    subscribers: str = Field(
+        default="",
+        description=(
+            'Production subscriber list, comma-separated "Name <email>". When set it is the '
+            "source of truth: synced into the users table on every production run."
+        ),
     )
     app_name: str = "AI Weekly"
     environment: str = "development"
@@ -131,6 +145,7 @@ class Settings(BaseSettings):
     # ---------------------------------------------------------- unsubscribe
     public_base_url: str = "http://localhost:8000"
     unsubscribe_secret: SecretStr = SecretStr("change-me-in-production")
+    unsubscribe_method: UnsubscribeMethod = UnsubscribeMethod.MAILTO
 
     # ------------------------------------------------------------ scheduler
     schedule_cron: str = Field(
@@ -159,18 +174,34 @@ class Settings(BaseSettings):
     @property
     def test_recipient_list(self) -> list[tuple[str, str]]:
         """``TEST_RECIPIENTS`` parsed into ``(name, email)`` pairs (name may be derived)."""
-        pairs: list[tuple[str, str]] = []
-        for name, address in getaddresses([self.test_recipients]):
-            address = address.strip().lower()
-            if "@" not in address:
-                continue
-            pairs.append((name.strip() or address.split("@")[0].title(), address))
-        return pairs
+        return parse_addresses(self.test_recipients)
+
+    @property
+    def subscriber_list(self) -> list[tuple[str, str]]:
+        """``SUBSCRIBERS`` parsed into ``(name, email)`` pairs (name may be derived)."""
+        return parse_addresses(self.subscribers)
 
     @property
     def is_sqlite(self) -> bool:
         """Whether the configured database is SQLite."""
         return self.database_url.startswith("sqlite")
+
+
+def parse_addresses(value: str) -> list[tuple[str, str]]:
+    """``'Ravi <ravi@x.com>, priya@x.com'`` -> ``[("Ravi", "ravi@x.com"), ("Priya", ...)]``.
+
+    Addresses are lower-cased, de-duplicated and entries without "@" are dropped;
+    a missing name is derived from the address's local part.
+    """
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for name, address in getaddresses([value.replace(";", ",").replace("\n", ",")]):
+        address = address.strip().lower()
+        if "@" not in address or address in seen:
+            continue
+        seen.add(address)
+        pairs.append((name.strip() or address.split("@")[0].title(), address))
+    return pairs
 
 
 @lru_cache(maxsize=1)

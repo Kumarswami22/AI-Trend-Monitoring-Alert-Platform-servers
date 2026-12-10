@@ -305,3 +305,37 @@ class TestSnapshots:
         second = repo.save("lmarena", "2026-W50", [{"rank": 2}])
         assert first.id == second.id
         assert second.entries == [{"rank": 2}]
+
+
+def test_sync_makes_active_users_exactly_the_list(session: Session) -> None:
+    users = UserRepository(session)
+    users.add("keep@example.com", "Keep")
+    users.add("drop@example.com", "Drop")
+    users.add("back@example.com", "Back")
+    users.deactivate("back@example.com")
+
+    result = users.sync(
+        [
+            ("Keep Renamed", "KEEP@example.com"),
+            ("Back", "back@example.com"),
+            ("New", "new@example.com"),
+            ("Typo", "not-an-email"),
+        ]
+    )
+
+    assert result == {
+        "active": 3,
+        "added": 1,
+        "reactivated": 1,
+        "deactivated": 1,
+        "invalid": ["not-an-email"],
+    }
+    active = {u.email: u.name for u in users.list(active_only=True)}
+    assert active == {
+        "keep@example.com": "Keep Renamed",
+        "back@example.com": "Back",
+        "new@example.com": "New",
+    }
+    drop = users.get("drop@example.com")
+    assert drop is not None
+    assert not drop.is_active

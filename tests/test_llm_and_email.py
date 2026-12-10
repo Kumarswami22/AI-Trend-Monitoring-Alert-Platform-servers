@@ -618,3 +618,53 @@ class TestNonAnswers:
         digest = TestWhyItMattersCopies._digest(["Support teams can route calls to agents."])
         _, _, feedback = check_digest(digest, "", ())
         assert "s0" not in feedback
+
+
+class TestProductionHelpers:
+    def test_parse_addresses_dedupes_and_accepts_separators(self) -> None:
+        from app.config import parse_addresses
+
+        value = "Ravi Kumar <Ravi@X.com>; priya@x.com\nravi@x.com, junk"
+        assert parse_addresses(value) == [("Ravi Kumar", "ravi@x.com"), ("Priya", "priya@x.com")]
+
+    def test_mailto_unsubscribe_by_default_when_sender_known(self) -> None:
+        from app.email.unsubscribe import unsubscribe_link, unsubscribe_prefixes
+
+        settings = Settings(email_from="news@example.com", unsubscribe_secret=SecretStr("k"))
+        link = unsubscribe_link(settings, "Reader@Example.com")
+        assert link.startswith("mailto:news@example.com?subject=Unsubscribe%20reader%40example.com")
+        assert make_token("reader@example.com", "k") in link
+        assert link.startswith(unsubscribe_prefixes(settings))
+
+    def test_link_unsubscribe_when_configured_or_no_sender(self) -> None:
+        from app.config import UnsubscribeMethod
+        from app.email.unsubscribe import unsubscribe_link
+
+        hosted = Settings(
+            email_from="news@example.com",
+            unsubscribe_method=UnsubscribeMethod.LINK,
+            public_base_url="https://news.example.com",
+        )
+        assert unsubscribe_link(hosted, "a@b.com").startswith(
+            "https://news.example.com/unsubscribe?email=a%40b.com&token="
+        )
+        assert unsubscribe_link(Settings(), "a@b.com").startswith("http://localhost:8000/")
+
+
+def test_logs_never_contain_full_email_addresses() -> None:
+    from app.logging_config import mask_emails
+
+    event = {
+        "event": "send_failed",
+        "to": "ravi.kumar@gmail.com",
+        "error": "550 <priya@mail.example.co.in> recipient refused",
+        "invalid": ["typo@example.com"],
+        "count": 2,
+    }
+    assert mask_emails(None, "info", event) == {
+        "event": "send_failed",
+        "to": "r***@gmail.com",
+        "error": "550 <p***@mail.example.co.in> recipient refused",
+        "invalid": ["t***@example.com"],
+        "count": 2,
+    }

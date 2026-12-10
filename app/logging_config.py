@@ -8,6 +8,7 @@ stdlib ``logging`` module are rendered through the same pipeline.
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from typing import Any
 
@@ -28,6 +29,7 @@ def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
         structlog.stdlib.add_logger_name,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
         structlog.processors.StackInfoRenderer(),
+        mask_emails,
     ]
 
     renderer: Any = (
@@ -71,3 +73,22 @@ def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
 def _identity(_: Any, __: str, event_dict: Any) -> Any:
     """No-op structlog processor (keeps the processor list shape stable)."""
     return event_dict
+
+
+# CI logs of a public repository are public: never print subscriber addresses.
+_EMAIL = re.compile(r"\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+
+
+def _mask(value: Any) -> Any:
+    if isinstance(value, str):
+        return _EMAIL.sub(r"\1***@\2", value)
+    if isinstance(value, list | tuple):
+        return type(value)(_mask(v) for v in value)
+    if isinstance(value, dict):
+        return {k: _mask(v) for k, v in value.items()}
+    return value
+
+
+def mask_emails(_: Any, __: str, event_dict: Any) -> Any:
+    """structlog processor: ``ravi@example.com`` -> ``r***@example.com`` in every field."""
+    return {key: _mask(value) for key, value in event_dict.items()}

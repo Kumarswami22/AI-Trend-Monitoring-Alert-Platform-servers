@@ -29,11 +29,16 @@ def make_load_context(deps: Deps) -> Any:
             users = UserRepository(session)
             runs = RunRepository(session)
 
-            # CI databases are ephemeral: make sure test recipients exist as users.
             if not dry_run:
-                for name, email in settings.test_recipient_list:
-                    if users.get(email) is None:
-                        users.add(email, name)
+                if mode is AppMode.PRODUCTION and settings.subscriber_list:
+                    # SUBSCRIBERS is the source of truth (survives a lost CI database).
+                    result = users.sync(settings.subscriber_list)
+                    log.info("subscribers_synced", **result)
+                else:
+                    # CI databases are ephemeral: make sure test recipients exist as users.
+                    for name, email in settings.test_recipient_list:
+                        if users.get(email) is None:
+                            users.add(email, name)
 
             if mode is AppMode.TESTING:
                 window = compute_window(
